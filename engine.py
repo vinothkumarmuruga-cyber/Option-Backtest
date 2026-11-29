@@ -73,6 +73,9 @@ class Params:
 OPT_RE = re.compile(r"(\d{1,2}[A-Za-z]{3}\d{2,4})(CE|PE|C|P)(\d+(?:\.\d+)?)$", re.I)
 OPT_RE2 = re.compile(r"(\d+(?:\.\d+)?)\s*[-_ ]?\s*(CE|PE)\b", re.I)
 
+# Option Data Hub / Upstox downloader files: NIFTY_2026-11-24_25650_CE.csv
+FILE_RE = re.compile(r"^(?P<idx>[A-Za-z]+)_(?P<exp>\d{4}-\d{2}-\d{2})_(?P<strike>\d+(?:\.\d+)?)_(?P<typ>CE|PE)\.(?:csv|xlsx|xls)$", re.I)
+
 DT_NAMES = ["datetime", "timestamp", "date_time", "date/time", "time_stamp"]
 TYPE_NAMES = ["type", "option_type", "optiontype", "cp", "right", "opt_type", "instrument_type", "call_put"]
 STRIKE_NAMES = ["strike", "strike_price", "strikeprice"]
@@ -113,19 +116,21 @@ def iter_raw(name: str, content: bytes):
         yield name, read_file(name, content)
 
 
-def normalize(raw: pd.DataFrame, dayfirst: bool = False) -> pd.DataFrame:
+def normalize(raw: pd.DataFrame, dayfirst: bool = False, fname: str | None = None) -> pd.DataFrame:
     d = raw.copy()
     d.columns = [str(c).strip().lower().replace(" ", "_") for c in d.columns]
     cols = list(d.columns)
 
     # ---- datetime
     dtc = _pick(cols, DT_NAMES)
-    if dtc is not None:
+    if "date" in cols and "time" in cols:
+        s = d["date"].astype(str).str.strip() + " " + d["time"].astype(str).str.strip()
+    elif dtc is not None:
         s = d[dtc]
-    elif "date" in cols and "time" in cols:
-        s = d["date"].astype(str) + " " + d["time"].astype(str)
     else:
         raise ValueError("Need a 'datetime' column (or separate 'date' and 'time' columns).")
+    if not pd.api.types.is_numeric_dtype(s) and s.astype(str).head(5).str.match(r"^\d{4}-\d{2}-\d{2}").all():
+        dayfirst = False   # ISO dates are never day-first
     if pd.api.types.is_numeric_dtype(s):
         unit = "ms" if s.dropna().abs().max() > 1e11 else "s"
         ts = pd.to_datetime(s, unit=unit) + pd.Timedelta(hours=5, minutes=30)
@@ -145,9 +150,16 @@ def normalize(raw: pd.DataFrame, dayfirst: bool = False) -> pd.DataFrame:
 
     # ---- type / strike / expiry
     tc, kc, ec, sc = (_pick(cols, n) for n in (TYPE_NAMES, STRIKE_NAMES, EXPIRY_NAMES, SYMBOL_NAMES))
-    typ = d[tc].astype(str).str.strip().str.upper() if tc else pd.Series(np.nan, index=d.index)
-    strike = pd.to_numeric(d[kc], errors="coerce") if kc else pd.Series(np.nan, index=d.index)
-    expiry = d[ec].astype(str).str.strip().str.upper() if ec else pd.Series(np.nan, index=d.index)
+    typ = d[tc].astype(str).str.strip().str.upper() if tc else pd.Series(np.nan, index=d.index, dtype=object)
+    strike = pd.to_numeric(d[kc], errors="coerce") if kc else pd.Series(np.nan, index=d.index, dtype=float)
+    expiry = d[ec].astype(str).str.strip().str.upper() if ec else pd.Series(np.nan, index=d.index, dtype=object)
+
+    if fname:
+        mm = FILE_RE.match(fname.replace("\\", "/").rsplit("/", 1)[-1])
+        if mm:
+            typ = typ.fillna(mm["typ"].upper())
+            strike = strike.fillna(float(mm["strike"]))
+            expiry = expiry.fillna(f'{mm["idx"].upper()} {mm["exp"]}')
 
     if sc is not None and (typ.isna().any() or strike.isna().any() or expiry.isna().any()):
         sym = d[sc].astype(str).str.strip()
@@ -166,6 +178,20 @@ def normalize(raw: pd.DataFrame, dayfirst: bool = False) -> pd.DataFrame:
     d = d[["dt", "expiry", "type", "strike", "open", "high", "low", "close", "volume"]]
     d = d.drop_duplicates(["dt", "expiry", "type", "strike"], keep="last")
     return d.sort_values("dt").reset_index(drop=True)
+
+
+def nearest_expiry_only(df: pd.DataFrame) -> pd.DataFrame:
+    """Per index and day keep only the nearest expiry >= that day (downloader files overlap many expiries)."""
+    tok = df["expiry"].astype(str).str.split().str[-1]
+    ed = pd.to_datetime(tok, format="%Y-%m-%d", errors="coerce")
+    alt = pd.to_datetime(tok, format="%d%b%y", errors="coerce")
+    ed = ed.fillna(alt)
+    if ed.isna().all():
+        return df
+    day = df["dt"].dt.normalize()
+    ik = df["expiry"].astype(str).str.split().str[0].where(df["expiry"].astype(str).str.contains(" "), "")
+    mn = ed.where(ed >= day).groupby([ik, day]).transform("min")
+    return df[(ed == mn) | ed.isna()].reset_index(drop=True)
 
 
 # --------------------------------------------------------------------------- #
