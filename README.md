@@ -13,7 +13,7 @@ streamlit run app.py
 1. Create a GitHub repo, push `app.py`, `engine.py`, `requirements.txt`.
 2. share.streamlit.io -> New app -> pick repo -> main file `app.py` -> Deploy.
 
-## Data format (CSV or Excel, 1-min bars, one row per option per minute)
+## Data format (ZIP of files, CSV or Excel, 1-min bars, one row per option per minute)
 `datetime, expiry, type, strike, open, high, low, close, volume`
 - type = CE/PE (or C/P); expiry optional
 - or a `symbol` column like `NIFTY23NOV26C25650`
