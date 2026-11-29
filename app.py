@@ -17,7 +17,7 @@ def load(files, dayfirst):
     for n, b in files:
         for fn, raw in E.iter_raw(n, b):
             try:
-                frames.append(E.normalize(raw, dayfirst))
+                frames.append(E.normalize(raw, dayfirst, fn))
             except Exception as e:
                 raise ValueError(f"{fn}: {e}")
     if not frames:
@@ -36,7 +36,9 @@ with st.sidebar:
     ups = st.file_uploader("Upload ZIP / CSV / Excel (multiple allowed)", type=["zip", "csv", "xlsx", "xls"],
                            accept_multiple_files=True)
     dayfirst = st.checkbox("Dates are DD-MM-YYYY", value=False)
-    use_demo = st.checkbox("Use synthetic demo data (testing only)", value=False)
+    near = st.checkbox("Nearest expiry only per day (recommended)", value=True,
+                       help="Downloader files overlap several expiries; this keeps the current weekly expiry for each day.")
+    use_demo = st.checkbox("Use synthetic demo data (only when nothing is uploaded)", value=False)
 
     st.header("2. Strategy")
     with st.expander("Strike & signal", expanded=True):
@@ -83,10 +85,13 @@ with st.sidebar:
 # ----------------------------------------------------------------------------- load
 data = None
 try:
-    if use_demo:
-        data = demo(5)
-    elif ups:
+    if ups:
         data = load(tuple((u.name, u.getvalue()) for u in ups), dayfirst)
+        if near:
+            data = E.nearest_expiry_only(data)
+        use_demo = False
+    elif use_demo:
+        data = demo(5)
 except Exception as e:
     st.error(f"Could not read data: {e}")
 
@@ -97,6 +102,8 @@ with st.expander("Expected file format / sample"):
         "|---|---|---|---|---|---|---|---|---|\n"
         "| 2026-11-16 09:15:00 | 23NOV26 | CE | 25650 | 210.5 | 214 | 208 | 212 | 18000 |\n\n"
         "- `type` = CE/PE (or C/P). `expiry` optional.\n"
+        "- **Option Data Hub / Upstox downloader files work as-is**: columns `date,time,timestamp,open,high,low,close,volume,oi` "
+        "and the filename `NIFTY_2026-11-24_25650_CE.csv` supplies index, expiry, strike and type. Upload the ZIP it gives you.\n"
         "- Or give a `symbol` column like `NIFTY23NOV26C25650` instead of type/strike/expiry.\n"
         "- Or separate `date` + `time` columns. Excel: all sheets are read. ZIP: every CSV/Excel inside is read and merged.\n"
         "- Needed: ATM strike ± 6 strikes (±300 pts) for both CE and PE, 1-min bars. "
