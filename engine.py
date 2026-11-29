@@ -97,6 +97,22 @@ def read_file(name: str, content: bytes) -> pd.DataFrame:
     return pd.read_csv(BytesIO(content))
 
 
+def iter_raw(name: str, content: bytes):
+    """Yield (filename, raw DataFrame) for csv / xlsx / xls / zip (nested zips and subfolders ok)."""
+    import zipfile
+    low = name.lower()
+    if low.endswith(".zip"):
+        with zipfile.ZipFile(BytesIO(content)) as z:
+            for m in sorted(z.namelist()):
+                base = m.rsplit("/", 1)[-1]
+                if m.endswith("/") or m.startswith("__MACOSX") or base.startswith((".", "~$")):
+                    continue
+                if base.lower().endswith((".csv", ".xlsx", ".xlsm", ".xls", ".zip")):
+                    yield from iter_raw(m, z.read(m))
+    elif low.endswith((".csv", ".xlsx", ".xlsm", ".xls")):
+        yield name, read_file(name, content)
+
+
 def normalize(raw: pd.DataFrame, dayfirst: bool = False) -> pd.DataFrame:
     d = raw.copy()
     d.columns = [str(c).strip().lower().replace(" ", "_") for c in d.columns]
