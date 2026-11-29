@@ -35,16 +35,30 @@ with st.sidebar:
     st.header("1. Data")
     ups = st.file_uploader("Upload ZIP / CSV / Excel (multiple allowed)", type=["zip", "csv", "xlsx", "xls"],
                            accept_multiple_files=True)
-    dayfirst = st.checkbox("Dates are DD-MM-YYYY", value=False)
+    spot_up = st.file_uploader("Nifty spot 1-min file (optional, most accurate)", type=["csv", "xlsx", "xls"],
+                               help="Columns: date,time (or datetime), open, close. Without it, spot is estimated "
+                                    "from the options by put-call parity.")
+    dayfirst = st.checkbox("Dates are DD-MM-YYYY (non-ISO files only)", value=False)
     near = st.checkbox("Nearest expiry only per day (recommended)", value=True,
                        help="Downloader files overlap several expiries; this keeps the current weekly expiry for each day.")
     use_demo = st.checkbox("Use synthetic demo data (only when nothing is uploaded)", value=False)
 
     st.header("2. Strategy")
     with st.expander("Strike & signal", expanded=True):
-        mode = st.radio("Open strike", ["Auto (per day)", "Fixed"], horizontal=True)
-        fixed = st.number_input("Fixed strike", 0, 100000, 25650, 50, disabled=mode != "Fixed")
+        mode = st.radio("Strike selection",
+                        ["Open strike + roll on line break", "Open strike (no roll)", "Fixed strike"],
+                        help="Open strike = Nifty open rounded to the nearest strike. Roll = when the option premium "
+                             "breaks the outermost VWAP line (+300 up / -300 down) the strike shifts by the roll jump.")
+        fixed = st.number_input("Fixed strike", 0, 100000, 25650, 50, disabled=mode != "Fixed strike")
         step = st.number_input("Strike step", 1, 500, 50, 1)
+        roll_on = mode.startswith("Open strike + roll")
+        jump = st.number_input("Roll jump (strike points)", 50, 1000, 100, 50, disabled=not roll_on,
+                               help="Premium breaks last UP line -> strike +jump. Breaks last DOWN line -> strike -jump.")
+        rsrc = st.selectbox("Roll premium", ["CE", "PE"], disabled=not roll_on,
+                            help="CE: CE LTP vs PE VWAP lines (as on your chart). PE: PE LTP vs CE VWAP lines "
+                                 "(PE rising = market down, so the strike moves down).")
+        carry = st.number_input("Carry rate % p.a. (spot from put-call parity)", 0.0, 20.0, 6.5, 0.5,
+                                help="Only used when no spot file is uploaded.")
         tol = st.number_input("Touch tolerance (price)", 0.0, 50.0, 0.5, 0.05)
         gap = st.number_input("Pair gap (strike pts)", 0, 1000, 50, 50)
         only_change = st.checkbox("Only fresh flips (3↔4)", True)
@@ -95,6 +109,13 @@ try:
 except Exception as e:
     st.error(f"Could not read data: {e}")
 
+spot_df = None
+if spot_up is not None:
+    try:
+        spot_df = E.load_spot(E.read_file(spot_up.name, spot_up.getvalue()), dayfirst)
+    except Exception as e:
+        st.error(f"Could not read spot file: {e}")
+
 with st.expander("Expected file format / sample"):
     st.markdown(
         "One row per option per minute. Column names are case-insensitive.\n\n"
@@ -132,7 +153,7 @@ if run:
         dd = data["dt"].dt.date
         sel = data[(dd >= rng[0]) & (dd <= rng[1])]
     p = E.Params(
-        strike_mode=mode, fixed_strike=int(fixed), strike_step=int(step), touch_tol=tol, pair_gap=int(gap),
+        strike_mode=mode, fixed_strike=int(fixed), strike_step=int(step), roll_jump=int(jump), roll_source=rsrc, carry_rate=carry, touch_tol=tol, pair_gap=int(gap),
         only_change=only_change, reset_daily=reset_daily, show3=s3, show4=s4,
         f_vwap_side=f_side, f_bep=f_bep, bep_lookback=int(bep_lb), f_gap=f_gap, max_gap_pct=max_gap,
         f_chop=f_chop, chop_minutes=int(chop_min), entry_start=t_start, entry_end=t_end, trade_itm=int(itm),
@@ -140,7 +161,7 @@ if run:
         partial_pct=part, trail_pct=trail, exit_on_opposite=opp, squareoff=sq, max_trades_day=int(max_tr),
         max_consec_sl=int(max_sl), lot_size=int(lot), lots=int(lots), slippage=slip, brokerage=brk, capital=cap)
     with st.spinner("Backtesting..."):
-        tr, sg, notes = E.run_backtest(sel, p)
+        tr, sg, notes = E.run_backtest(sel, p, spot_df)
     st.session_state["res"] = (tr, sg, notes, p)
 
 if "res" not in st.session_state:
@@ -219,6 +240,7 @@ with tab4:
 
 with tab5:
     st.dataframe(pd.DataFrame(S.items(), columns=["Metric", "Value"]), width="stretch", hide_index=True)
+    st.subheader("Strike log (open strike and changes per day)")
     for n in notes:
         st.caption(n)
 
