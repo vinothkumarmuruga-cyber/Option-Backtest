@@ -13,7 +13,15 @@ st.caption("Upload 1-min historical option data (CSV / Excel) → backtest Signa
 # ----------------------------------------------------------------------------- data
 @st.cache_data(show_spinner="Reading files...")
 def load(files, dayfirst):
-    frames = [E.normalize(E.read_file(n, b), dayfirst) for n, b in files]
+    frames = []
+    for n, b in files:
+        for fn, raw in E.iter_raw(n, b):
+            try:
+                frames.append(E.normalize(raw, dayfirst))
+            except Exception as e:
+                raise ValueError(f"{fn}: {e}")
+    if not frames:
+        raise ValueError("No CSV/Excel files found in upload.")
     return pd.concat(frames, ignore_index=True).drop_duplicates(
         ["dt", "expiry", "type", "strike"], keep="last").sort_values("dt").reset_index(drop=True)
 
@@ -25,7 +33,7 @@ def demo(days):
 
 with st.sidebar:
     st.header("1. Data")
-    ups = st.file_uploader("Upload CSV / Excel (multiple allowed)", type=["csv", "xlsx", "xls"],
+    ups = st.file_uploader("Upload ZIP / CSV / Excel (multiple allowed)", type=["zip", "csv", "xlsx", "xls"],
                            accept_multiple_files=True)
     dayfirst = st.checkbox("Dates are DD-MM-YYYY", value=False)
     use_demo = st.checkbox("Use synthetic demo data (testing only)", value=False)
@@ -90,7 +98,7 @@ with st.expander("Expected file format / sample"):
         "| 2026-11-16 09:15:00 | 23NOV26 | CE | 25650 | 210.5 | 214 | 208 | 212 | 18000 |\n\n"
         "- `type` = CE/PE (or C/P). `expiry` optional.\n"
         "- Or give a `symbol` column like `NIFTY23NOV26C25650` instead of type/strike/expiry.\n"
-        "- Or separate `date` + `time` columns. Excel: all sheets are read.\n"
+        "- Or separate `date` + `time` columns. Excel: all sheets are read. ZIP: every CSV/Excel inside is read and merged.\n"
         "- Needed: ATM strike ± 6 strikes (±300 pts) for both CE and PE, 1-min bars. "
         "Missing strikes are skipped automatically.")
     st.download_button("Download sample CSV (2 days, synthetic)",
